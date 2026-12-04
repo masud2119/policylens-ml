@@ -1,0 +1,20 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {docs,training,benchmark} from './data.mjs';
+import {train,weights,retrieve,evaluate} from './ml.mjs';
+import {verify,generate} from './llm.mjs';
+const policy=docs.find(d=>d.id==='REQ-07'), quote='Manager and system owner approval are required.';
+const valid=JSON.stringify({status:'answer',answer:'Both the manager and system owner.',citations:[{id:policy.id,quote}]});
+test('training deterministic and learns nonzero features',()=>{assert.deepEqual(train(),weights);assert.ok(weights.slice(1).every(x=>x>0));});
+test('benchmark does not reuse exact training questions',()=>{const seen=new Set(training.map(x=>x[0].toLowerCase()));assert.ok(benchmark.every(x=>!seen.has(x[0].toLowerCase())));});
+test('supported policy reaches first place',()=>assert.equal(retrieve('Who must approve a least-privilege request?').ranked[0].id,'REQ-07'));
+test('unsupported question abstains',()=>assert.equal(retrieve('Cafeteria lunch menu').accepted,false));
+test('regression against the versioned benchmark',()=>{const learned=evaluate('learned'), base=evaluate('baseline');assert.equal(learned.top1,.9);assert.equal(base.top1,1);assert.equal(learned.abstain,1);});
+test('verbatim citations pass, invented quotes and wrong sources fail',()=>{assert.equal(verify(valid,[policy]).citations[0].id,'REQ-07');assert.throws(()=>verify(valid.replace(quote,'A fabricated quotation.'),[policy]));assert.throws(()=>verify(valid,[docs[0]]));});
+test('model may decline without citations',()=>assert.equal(verify('{"status":"insufficient","answer":"","citations":[]}',[policy]),null));
+test('generation adapter constrains IDs, validates output and releases the session',async()=>{
+ let destroyed=false;
+ const model={availability:async()=> 'available',create:async()=>({prompt:async(prompt,opts)=>{assert.match(prompt,/INPUT/);assert.deepEqual(opts.responseConstraint.properties.citations.items.properties.id.enum,['REQ-07']);return valid;},destroy:()=>{destroyed=true;}})};
+ assert.equal((await generate('Who approves?',[policy],{model})).citations[0].quote,quote);assert.equal(destroyed,true);
+});
+test('unsupported browser is handled before inference',async()=>assert.rejects(()=>generate('Test',[policy],{model:null}),/unavailable/));
